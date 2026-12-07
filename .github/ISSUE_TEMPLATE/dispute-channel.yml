@@ -1,0 +1,23 @@
+name: Dispute a listing
+description: Channel owners and others can challenge a classification.
+title: "Dispute: "
+labels: ["dispute"]
+body:
+  - type: input
+    id: handle
+    attributes:
+      label: Channel handle
+      placeholder: "@example"
+    validations: { required: true }
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is the classification wrong?
+      description: New evidence is helpful (for example, a disclosure, behind-the-scenes proof, or a change in how the channel works).
+    validations: { required: true }
+  - type: dropdown
+    id: relation
+    attributes:
+      label: Your relationship to the channel
+      options: ["Owner / team", "Viewer", "Other"]
+    validations: { required: true }

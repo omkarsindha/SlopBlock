@@ -1,0 +1,476 @@
+(() => {
+  const CARD =
+    "ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, " +
+    "ytd-grid-video-renderer, yt-lockup-view-model";
+
+  let settings = SB.mergeSettings();
+  let index = { byId: {}, byHandle: {} };
+  let overrides = { byId: {}, byHandle: {} };
+  let dnrDone = {};
+  let version = 0; // bumps when config changes so cards get re-evaluated
+  let lastCount = -1;
+
+  // detector state
+  let suspects = {}; // persisted: channels the heuristics flagged
+  let dismissed = {}; // persisted: channels the user said "not suspicious"
+  let pending = {}; // suspects not yet written to storage
+  const stats = new Map(); // in-memory per-channel sampling
+  const detectQueue = [];
+  const doneWatch = new Set();
+  let detectScheduled = false;
+  let flushTimer = null;
+  let lastSuspectsJson = "";
+
+  const queued = new Set();
+  const queue = [];
+  let running = false;
+  let consecutiveFails = 0;
+  const MAX_FAILS = 3; // YouTube UI probably changed; stop clicking menus this session
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function waitFor(fn, timeout) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const v = fn();
+      if (v) return v;
+      await sleep(100);
+    }
+    return null;
+  }
+
+  async function load() {
+    const s = await chrome.storage.local.get([
+      "settings", "list", "overrides", "dnrDone", "suspects", "dismissed",
+    ]);
+    suspects = { ...(s.suspects || {}), ...pending };
+    dismissed = s.dismissed || {};
+    settings = SB.mergeSettings(s.settings);
+    const channels = ((s.list && s.list.channels) || []).filter(
+      (c) => c.status === "confirmed" || (settings.includeProposed && c.status === "proposed")
+    );
+    index = SB.buildIndex(channels);
+    overrides = SB.buildIndex(s.overrides || []);
+    dnrDone = s.dnrDone || {};
+    version++;
+    scan();
+  }
+
+  // ---- identifying channels -------------------------------------------------
+
+  // { id, handle, name } for the channel a video card belongs to
+  function channelOf(card) {
+    const links = card.querySelectorAll('a[href^="/@"], a[href^="/channel/"]');
+    let ref = null;
+    let name = "";
+    for (const a of links) {
+      const r = SB.parseChannelHref(a.getAttribute("href"));
+      if (!r) continue;
+      if (!ref) ref = r;
+      const t = a.textContent.trim();
+      if (t) {
+        name = t;
+        break;
+      }
+    }
+    return ref ? { ...ref, name } : null;
+  }
+
+  // The channel of the page you're on (channel page or watch page), best effort.
+  function pageChannel() {
+    const p = location.pathname;
+    let ref = null;
+    let name = null;
+    if (p.startsWith("/@") || p.startsWith("/channel/")) {
+      ref = SB.parseChannelHref(p);
+      const og = document.querySelector('meta[property="og:title"]');
+      name = og ? og.content : null;
+    } else if (p === "/watch") {
+      const a = document.querySelector(
+        "ytd-watch-metadata ytd-channel-name a, #owner ytd-channel-name a"
+      );
+      if (a) {
+        ref = SB.parseChannelHref(a.getAttribute("href"));
+        name = a.textContent.trim();
+      }
+    }
+    if (!ref) return null;
+    let id = ref.id;
+    if (!id) {
+      const canon = document.querySelector('link[rel="canonical"]');
+      const m = canon && canon.href.match(/\/channel\/(UC[\w-]{22})/);
+      if (m) id = m[1];
+      const meta = document.querySelector('meta[itemprop="channelId"]');
+      if (!id && meta && /^UC[\w-]{22}$/.test(meta.content)) id = meta.content;
+    }
+    return { id, handle: ref.handle, name };
+  }
+
+  function lookupFull(ref) {
+    const ov =
+      (ref.id && overrides.byId[ref.id]) || (ref.handle && overrides.byHandle[ref.handle]);
+    if (ov) return ov.category === "none" ? null : { entry: ov, source: "override" };
+    const e = (ref.id && index.byId[ref.id]) || (ref.handle && index.byHandle[ref.handle]);
+    return e ? { entry: e, source: "list" } : null;
+  }
+
+  function effectiveAction(entry) {
+    let action = settings.actions[entry.category] || "none";
+    // Governance: unconfirmed entries may only ever tag.
+    if (entry.status === "proposed" && action !== "none") action = "tag";
+    return action;
+  }
+
+  // ---- applying actions -----------------------------------------------------
+
+  function reset(card) {
+    delete card.dataset.sbState;
+    const old = card.querySelector(":scope > .sb-tag");
+    if (old) old.remove();
+  }
+
+  function labelFor(entry) {
+    const cat = SB.CATEGORIES[entry.category];
+    if (!cat) return null;
+    return { text: cat.label + (entry.status === "proposed" ? " (proposed)" : ""), color: cat.color };
+  }
+
+  function tag(card, entry) {
+    const l = labelFor(entry);
+    if (!l) return;
+    card.dataset.sbState = "tag";
+    const el = document.createElement("span");
+    el.className = "sb-tag";
+    el.textContent = l.text;
+    el.style.setProperty("--sb-color", l.color);
+    card.appendChild(el);
+  }
+
+  function apply(card, ref, key) {
+    reset(card);
+    card.dataset.sbKey = key;
+    card.dataset.sbVer = String(version);
+    const found = lookupFull(ref);
+    if (!found) return suspectTag(card, detKey(ref));
+    const action = effectiveAction(found.entry);
+    if (action === "none") return;
+    if (action === "tag") return tag(card, found.entry);
+    if (action === "hide") {
+      card.dataset.sbState = "hide";
+      return;
+    }
+    // dontRecommend
+    if (dnrDone[key] || queued.has(key) || consecutiveFails >= MAX_FAILS) {
+      card.dataset.sbState = "hide";
+      return;
+    }
+    queued.add(key);
+    card.dataset.sbState = "pending";
+    queue.push({ card, key });
+    pump();
+  }
+
+  function clearAll() {
+    document.querySelectorAll("[data-sb-key]").forEach((c) => {
+      reset(c);
+      delete c.dataset.sbKey;
+    });
+    const b = document.getElementById("sb-banner");
+    if (b) b.remove();
+  }
+
+  function updateBanner() {
+    let el = document.getElementById("sb-banner");
+    const ch = pageChannel();
+    const found = ch && lookupFull(ch);
+    const l = found && effectiveAction(found.entry) !== "none" && labelFor(found.entry);
+    if (!l) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "sb-banner";
+      el.className = "sb-banner";
+      document.body.appendChild(el);
+    }
+    el.textContent = l.text;
+    el.style.setProperty("--sb-color", l.color);
+  }
+
+  function reportCount() {
+    const n = document.querySelectorAll('[data-sb-state="hide"], [data-sb-state="pending"]').length;
+    if (n === lastCount) return;
+    lastCount = n;
+    try {
+      chrome.runtime.sendMessage({ type: "count", n }).catch(() => {});
+    } catch (_) {}
+  }
+
+  function scan() {
+    if (!settings.enabled) {
+      clearAll();
+      reportCount();
+      return;
+    }
+    document.querySelectorAll(CARD).forEach((card) => {
+      if (card.parentElement && card.parentElement.closest(CARD)) return; // outermost only
+      const ref = channelOf(card);
+      if (!ref) return;
+      const key = ref.id || ref.handle;
+      if (!(card.dataset.sbKey === key && card.dataset.sbVer === String(version))) {
+        apply(card, ref, key);
+      }
+      sampleForDetector(card, ref);
+    });
+    detectWatch();
+    updateBanner();
+    reportCount();
+  }
+
+  // ---- "Don't recommend channel" -------------------------------------------
+
+  function findMenuItem() {
+    const items = document.querySelectorAll(
+      'ytd-menu-service-item-renderer, yt-list-item-view-model, tp-yt-paper-item, [role="menuitem"]'
+    );
+    for (const el of items) {
+      if (/don.t recommend channel/i.test(el.textContent || "")) return el;
+    }
+    return null;
+  }
+
+  async function dontRecommend(card) {
+    const btn = card.querySelector(
+      'ytd-menu-renderer button, button[aria-label="More actions"], ' +
+        'button[aria-label="Action menu"], button-view-model button[aria-label]'
+    );
+    if (!btn) return false;
+    btn.click();
+    const item = await waitFor(findMenuItem, 2500);
+    if (!item) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return false;
+    }
+    item.click();
+    return true;
+  }
+
+  async function pump() {
+    if (running) return;
+    running = true;
+    while (queue.length) {
+      const { card, key } = queue.shift();
+      if (!card.isConnected || card.dataset.sbKey !== key) {
+        queued.delete(key); // card was recycled; will be re-evaluated when seen again
+        continue;
+      }
+      const ok = await dontRecommend(card);
+      if (ok) {
+        consecutiveFails = 0;
+        dnrDone[key] = Date.now();
+        await chrome.storage.local.set({ dnrDone });
+      } else {
+        consecutiveFails++;
+        queued.delete(key);
+        console.warn("[SlopBlock] couldn't find 'Don't recommend channel' for", key);
+      }
+      if (card.isConnected) card.dataset.sbState = "hide";
+      await sleep(settings.dnrDelayMs);
+    }
+    running = false;
+  }
+
+  // ---- detector (suggestions only; low CPU) ---------------------------------
+  // Per new card: read title + channel name (cheap), queue it, and score it during browser idle time.
+  // A title costs ~2 microseconds to score; stats are flushed to storage at most every 10 s.
+
+  const TITLE_SEL = "#video-title, h3 a[title], yt-lockup-metadata-view-model a[href^='/watch']";
+  const detKey = (ref) => ref.handle || ref.id;
+  const idle =
+    window.requestIdleCallback ||
+    ((fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 200));
+
+  function sampleForDetector(card, ref) {
+    if (settings.detector === "off") return;
+    const key = detKey(ref);
+    if (dismissed[key] || lookupFull(ref)) return;
+    const el = card.querySelector(TITLE_SEL);
+    const title = el ? (el.getAttribute("title") || el.textContent || "").trim() : "";
+    if (!title) return;
+    const sig = key + "|" + title;
+    if (card.dataset.sbDet === sig) return;
+    card.dataset.sbDet = sig;
+    detectQueue.push({ ref, title });
+    scheduleDetect();
+  }
+
+  function scheduleDetect() {
+    if (detectScheduled) return;
+    detectScheduled = true;
+    idle(runDetect, { timeout: 2000 });
+  }
+
+  function runDetect(deadline) {
+    detectScheduled = false;
+    while (detectQueue.length && deadline.timeRemaining() > 2) {
+      const { ref, title } = detectQueue.shift();
+      const st = getStat(ref, ref.name);
+      if (!st) continue;
+      if (!st.titles.has(title) && st.titles.size < 40 && st.seen < 60) {
+        st.titles.add(title);
+        const sc = SBDetect.scoreTitle(title);
+        st.seen++;
+        st.tsum += sc;
+        if (sc >= 1) st.hits++;
+      }
+      finish(st);
+    }
+    if (detectQueue.length) scheduleDetect();
+  }
+
+  function getStat(ref, name) {
+    const key = detKey(ref);
+    if (dismissed[key]) return null;
+    let st = stats.get(key);
+    if (!st) {
+      const prev = suspects[key] || {};
+      st = {
+        key,
+        id: ref.id || prev.id || null,
+        handle: ref.handle || prev.handle || null,
+        name: name || prev.name || "",
+        seen: prev.seen || 0,
+        tsum: prev.tsum || 0,
+        hits: prev.hits || 0,
+        nameScore: SBDetect.scoreName(name || prev.name, ref.handle || prev.handle),
+        watchScore: prev.watchScore || 0,
+        watchSignals: prev.watchSignals || [],
+        titles: new Set(),
+      };
+      stats.set(key, st);
+      if (stats.size > 2000) stats.delete(stats.keys().next().value);
+    }
+    if (ref.id && !st.id) st.id = ref.id;
+    if (name && !st.name) st.name = name;
+    return st;
+  }
+
+  function finish(st) {
+    const r = SBDetect.channelScore(st);
+    if (!r.level) return;
+    const prev = suspects[st.key];
+    const entry = {
+      key: st.key, id: st.id, handle: st.handle, name: st.name,
+      seen: st.seen, tsum: st.tsum, hits: st.hits,
+      nameScore: st.nameScore, watchScore: st.watchScore, watchSignals: st.watchSignals,
+      score: r.score, level: r.level, signals: SBDetect.explain(st), last: Date.now(),
+    };
+    suspects[st.key] = entry;
+    pending[st.key] = entry;
+    if (!flushTimer) flushTimer = setTimeout(flush, 10000);
+    if (settings.detector === "tag" && (!prev || prev.level !== r.level)) refreshKey(st.key);
+  }
+
+  async function flush() {
+    flushTimer = null;
+    const s = await chrome.storage.local.get("suspects");
+    const merged = { ...(s.suspects || {}), ...pending };
+    pending = {};
+    const keys = Object.keys(merged);
+    if (keys.length > 300) {
+      keys.sort((a, b) => merged[a].score - merged[b].score)
+        .slice(0, keys.length - 300)
+        .forEach((k) => delete merged[k]);
+    }
+    lastSuspectsJson = JSON.stringify(merged);
+    await chrome.storage.local.set({ suspects: merged });
+  }
+
+  function suspectTag(card, key) {
+    if (settings.detector !== "tag" || dismissed[key]) return;
+    const s = suspects[key];
+    if (!s) return;
+    card.dataset.sbState = "tag";
+    const el = document.createElement("span");
+    el.className = "sb-tag sb-suspect";
+    el.textContent = s.level === "high" ? "Likely AI" : "Possibly AI";
+    el.style.setProperty("--sb-color", "#9a9a9a");
+    card.appendChild(el);
+  }
+
+  function refreshKey(key) {
+    document.querySelectorAll("[data-sb-key]").forEach((c) => {
+      if (c.dataset.sbKey !== key && detKey(channelOf(c) || {}) !== key) return;
+      const ref = channelOf(c);
+      if (ref) apply(c, ref, ref.id || ref.handle);
+    });
+  }
+
+  // Watch page: YouTube's own "altered or synthetic" label and AI disclosures in the description.
+  function detectWatch() {
+    if (settings.detector === "off" || location.pathname !== "/watch") return;
+    const v = new URLSearchParams(location.search).get("v");
+    if (!v || doneWatch.has(v)) return;
+    const root = document.querySelector("ytd-watch-metadata");
+    if (!root) return;
+    const desc = root.querySelector("#description");
+    const text = (desc && desc.textContent) || "";
+    const all = root.textContent || "";
+    if (text.length < 20 && !/altered or synthetic/i.test(all)) return; // not loaded yet
+    const ch = pageChannel();
+    if (!ch) return;
+    doneWatch.add(v);
+    if (dismissed[detKey(ch)] || lookupFull(ch)) return;
+    const res = SBDetect.scoreWatch(text, all);
+    if (!res.score) return;
+    const st = getStat(ch, ch.name);
+    if (!st) return;
+    st.watchScore = Math.max(st.watchScore, res.score);
+    st.watchSignals = [...new Set([...st.watchSignals, ...res.signals])];
+    finish(st);
+  }
+
+  // ---- wiring ---------------------------------------------------------------
+
+  let timer = null;
+  const observer = new MutationObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(scan, 300);
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("yt-navigate-finish", scan);
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    // dnrDone is written by this script itself; ignore to avoid reload loops
+    const keys = Object.keys(changes).filter(
+      (k) =>
+        k !== "dnrDone" &&
+        !(k === "suspects" && JSON.stringify(changes.suspects.newValue) === lastSuspectsJson)
+    );
+    const dnrReset = changes.dnrDone && Object.keys(changes.dnrDone.newValue || {}).length === 0;
+    if (keys.length || dnrReset) {
+      if (dnrReset) queued.clear();
+      load();
+    }
+  });
+
+  // The popup asks which channel the current page belongs to.
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg || msg.type !== "getChannel") return;
+    const ch = pageChannel();
+    if (!ch) return sendResponse(null);
+    const found = lookupFull(ch);
+    const sus = suspects[detKey(ch)];
+    sendResponse({
+      ...ch,
+      suspect: sus && !dismissed[sus.key] ? { level: sus.level, score: sus.score, signals: sus.signals } : null,
+      current: found
+        ? { category: found.entry.category, status: found.entry.status || "override", source: found.source }
+        : null,
+    });
+  });
+
+  load();
+})();

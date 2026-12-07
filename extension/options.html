@@ -1,0 +1,73 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>SlopBlock settings</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body>
+  <div class="page">
+    <header>
+      <img src="icons/icon48.png" alt="">
+      <h1 class="grow">SlopBlock</h1>
+      <label class="switch" title="Enabled"><input type="checkbox" id="enabled"><span class="track"></span></label>
+    </header>
+
+    <div class="card">
+      <h2>What happens to each category</h2>
+      <div class="muted">
+        "Don't recommend" uses YouTube's own menu option. It's saved to your account, so it also applies on your phone.
+      </div>
+      <div id="actions"></div>
+    </div>
+
+    <div class="card">
+      <h2>Detector</h2>
+      <div class="muted">
+        Cheap checks on titles, channel names and AI disclosures (no video analysis, tiny CPU cost). It only suggests;
+        it never hides or auto-blocks. Review suggestions below and classify them yourself.
+      </div>
+      <div class="chips" id="detectorChips" style="margin:12px 0"></div>
+      <table id="suspectTable"></table>
+    </div>
+
+    <div class="card">
+      <h2>Community list</h2>
+      <div class="row"><input type="text" id="listUrl" placeholder="List URL"><button class="btn" id="refresh">Refresh</button></div>
+      <div id="listStatus" class="muted"></div>
+      <div class="row">
+        <label class="switch"><input type="checkbox" id="includeProposed"><span class="track"></span></label>
+        <span>Show proposed channels <span class="muted">(unconfirmed entries are tagged only, never hidden)</span></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>My overrides</h2>
+      <div class="muted">Your own rules win over the community list. "Never touch" rescues a channel you think is wrongly listed.</div>
+      <div class="row">
+        <input type="text" id="ovHandle" placeholder="@handle or UC… channel id">
+        <select id="ovCat"></select>
+        <button class="btn primary" id="ovAdd">Add</button>
+      </div>
+      <table id="ovTable"></table>
+    </div>
+
+    <div class="card">
+      <h2>Backup and maintenance</h2>
+      <div class="row">
+        <button class="btn" id="export">Export overrides</button>
+        <button class="btn" id="import">Import…</button>
+        <input type="file" id="importFile" accept=".json" hidden>
+        <span id="backupMsg" class="muted"></span>
+      </div>
+      <div class="row">
+        <button class="btn" id="resetDnr">Reset "Don't recommend" history</button>
+        <span class="muted">Use after clearing your YouTube feedback so SlopBlock redoes it.</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="shared.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>
