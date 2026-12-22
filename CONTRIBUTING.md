@@ -14,4 +14,4 @@ node tools/validate-list.js   # check list/list.json against the rules
 node tools/sync-list.js       # validate, then copy the list into extension/list.json
 node tools/make-icons.js      # regenerate icons
 ```
-Load `extension/` via `chrome://extensions` → Developer mode → Load unpacked.
+Run `npm test` before opening a pull request. Load `extension/` via `chrome://extensions` → Developer mode → Load unpacked.

@@ -15,14 +15,15 @@ async function save() {
 
 function renderActions() {
   const box = $("actions");
-  box.innerHTML = "";
+  box.replaceChildren();
   for (const [cat, info] of Object.entries(SB.CATEGORIES)) {
     const row = document.createElement("div");
     row.className = "cat-row";
     const name = document.createElement("div");
     name.className = "name";
-    name.innerHTML = `<span class="dot ${cat}"></span>`;
-    name.append(info.label);
+    const dot = document.createElement("span");
+    dot.className = "dot " + cat;
+    name.append(dot, info.label);
     const chips = document.createElement("div");
     chips.className = "chips";
     for (const a of SB.ACTIONS) {
@@ -45,7 +46,7 @@ const DETECTOR_MODES = { off: "Off", suggest: "Suggest only", tag: "Tag possible
 
 function renderDetectorChips() {
   const box = $("detectorChips");
-  box.innerHTML = "";
+  box.replaceChildren();
   for (const [mode, label] of Object.entries(DETECTOR_MODES)) {
     const chip = document.createElement("button");
     chip.className = "chip" + (settings.detector === mode ? " on" : "");
@@ -63,16 +64,15 @@ async function renderSuspects() {
   const { suspects = {}, dismissed = {} } = await chrome.storage.local.get(["suspects", "dismissed"]);
   const t = $("suspectTable");
   const rows = Object.values(suspects).sort((a, b) => b.score - a.score).slice(0, 25);
-  t.innerHTML = "<tr><th>Suspected channel</th><th>Why</th><th></th></tr>";
+  t.replaceChildren(row("th", ["Suspected channel", "Why", ""]));
   if (!rows.length) {
-    t.innerHTML += '<tr><td colspan="3" class="muted">Nothing flagged yet. Browse YouTube for a while.</td></tr>';
+    t.append(row("td", ["Nothing flagged yet. Browse YouTube for a while.", "", ""]));
     return;
   }
   for (const s of rows) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = "<td></td><td class='muted'></td><td class='chips'></td>";
-    tr.children[0].textContent = `${s.name || "@" + s.handle} (${s.level})`;
-    tr.children[1].textContent = (s.signals || []).join("; ");
+    const tr = row("td", [`${s.name || "@" + s.handle} (${s.level})`, (s.signals || []).join("; "), ""]);
+    tr.children[1].className = "muted";
+    tr.children[2].className = "chips";
     const act = (label, fn) => {
       const b = document.createElement("button");
       b.className = "chip";
@@ -101,17 +101,29 @@ async function renderSuspects() {
   }
 }
 
+// <tr> of plain-text cells
+function row(tag, texts) {
+  const tr = document.createElement("tr");
+  for (const text of texts) {
+    const cell = document.createElement(tag);
+    cell.textContent = text;
+    tr.append(cell);
+  }
+  return tr;
+}
+
 function renderOverrides() {
   const t = $("ovTable");
-  t.innerHTML = "<tr><th>Channel</th><th>Category</th><th></th></tr>";
+  t.replaceChildren(row("th", ["Channel", "Category", ""]));
   overrides.forEach((o, i) => {
-    const tr = document.createElement("tr");
     const catLabel = o.category === "none" ? "Never touch" : SB.CATEGORIES[o.category].label;
     const who = o.name || (o.handle ? "@" + o.handle : o.id);
-    tr.innerHTML = "<td></td><td></td><td><button>Remove</button></td>";
-    tr.children[0].textContent = who; // textContent: names come from page data
-    tr.children[1].textContent = catLabel;
-    tr.querySelector("button").onclick = () => {
+    const tr = row("td", [who, catLabel, ""]);
+    const remove = document.createElement("button");
+    remove.className = "chip";
+    remove.textContent = "Remove";
+    tr.children[2].append(remove);
+    remove.onclick = () => {
       overrides.splice(i, 1);
       save();
       renderOverrides();
@@ -201,6 +213,12 @@ async function init() {
   renderSuspects();
   renderOverrides();
   renderStatus();
+
+  // the list downloads in the background, and the detector writes while you browse
+  chrome.storage.onChanged.addListener((changes) => {
+    if (changes.list) renderStatus();
+    if (changes.suspects) renderSuspects();
+  });
 }
 
 init();

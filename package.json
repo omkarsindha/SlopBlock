@@ -1,0 +1,20 @@
+{
+  "name": "slopblock",
+  "version": "0.3.0",
+  "private": true,
+  "description": "uBlock-style YouTube filter for AI slop",
+  "scripts": {
+    "check": "node tools/check.js",
+    "build": "node tools/build-packages.js",
+    "lint": "npm run build && web-ext lint --source-dir dist/firefox --warnings-as-errors",
+    "test:unit": "node tools/test-detector.js",
+    "test:e2e": "node tests/e2e.js chrome && node tests/e2e.js firefox",
+    "test:live": "node tests/live.js",
+    "test": "npm run check && npm run test:unit && npm run lint && npm run test:e2e",
+    "browsers": "puppeteer browsers install chrome && puppeteer browsers install firefox"
+  },
+  "devDependencies": {
+    "puppeteer": "^26.3.0",
+    "web-ext": "^10.10.0"
+  }
+}

@@ -5,32 +5,47 @@ uBlock-style YouTube filter for AI slop, driven by a community channel list.
 Categories: **100% AI-free**, **AI-assisted**, **AI slop**. For each, choose: do nothing, tag, hide,
 or "Don't recommend channel" (clicks YouTube's own menu item; saved to your account, so it syncs to your phone).
 
-## Try it (Chrome/Edge)
+## Install from source
 
-1. `chrome://extensions` → enable Developer mode → **Load unpacked** → pick the `extension` folder.
-2. Click the SlopBlock icon to open settings.
-3. Add a test channel under "My overrides" (e.g. `@somechannel`, category AI slop), then reload YouTube.
+- **Chrome / Edge:** `chrome://extensions` > Developer mode > **Load unpacked** > pick `extension/`.
+- **Firefox (140+):** `npm run build`, then `about:debugging` > This Firefox > **Load Temporary Add-on** > pick `dist/firefox/manifest.json`.
 
-## Features
+## What works where
 
-- Tags, hides, or "Don't recommend"s channels per category, with a badge count of hidden videos on the toolbar icon
-- Banner on channel and watch pages showing a listed channel's category
-- Popup: classify the current channel in one click (local override) and copy a ready-to-submit list entry
-- Settings: per-category actions, list URL, overrides, export/import, on/off switch
-- Unconfirmed ("proposed") entries only ever tag; they never hide or auto-click
-- Low-CPU detector (`extension/detector.js`): metadata-only heuristics (templated titles, generic channel names, YouTube's "altered or synthetic" label, AI disclosures in descriptions). About 2 microseconds per title, scored during browser idle time. It only suggests; you review suspects in settings. Test with `node tools/test-detector.js`
+| Surface | Behaviour |
+|---|---|
+| Home feed | tag, hide, "Don't recommend" (signed in; verify manually, see below) |
+| Watch-page sidebar | tag, hide, "Don't recommend" attempt |
+| Search results | tag, hide |
+| Shorts player | skips to the next Short for hide / "Don't recommend" |
+| Channel page | banner |
+| Shorts shelves inside feeds and search | **not filtered**: YouTube exposes no channel there |
+
+## Development
+
+```powershell
+npm ci
+```
+```powershell
+npm run browsers
+```
+```powershell
+npm test
+```
+
+- `npm test`: static checks, detector tests, Mozilla's `web-ext lint`, and end-to-end tests in Chrome and Firefox against mock YouTube pages (`HEADED=1` to watch).
+- `npm run test:live` (add `-- firefox`): smoke test against the real youtube.com, signed out. Run it before every release; it is how YouTube layout changes get noticed.
+- **Manual before release:** signed in, confirm a listed channel gets "Don't recommend channel" clicked on the home feed. Automated tests can't sign in.
+- CI (`.github/workflows/ci.yml`) runs on every push and pull request. Pushing a tag `vX.Y.Z` that matches the manifest version publishes the zips as a GitHub release.
 
 ## Layout
 
-- `extension/` MV3 extension (`content.js` does the work, `background.js` fetches the list, `popup.*` and `options.*` are the UIs)
-- `list/list.json` source of truth for the community list; `node tools/sync-list.js` validates it and copies it to `extension/list.json` (bundled fallback)
-- `tools/` list validator, list sync, icon generator
-- `.github/` CI that validates the list, plus issue templates to propose or dispute a channel
+- `extension/` MV3 extension: `content.js` (matching and actions), `bridge.js` (reads channel data that isn't in the HTML), `detector.js`, `background.js` (list fetch), `popup.*`, `options.*`
+- `list/list.json` community list; `node tools/sync-list.js` validates and bundles it
+- `tests/`, `tools/`, `store/` (listing, privacy policy, release checklist)
 - `GOVERNANCE.md` how the list stays accurate, `CONTRIBUTING.md` how to take part
-- Set the real list URL in `extension/shared.js` (`DEFAULT_LIST_URL` and `DEFAULT_SETTINGS.listUrl`)
 
-## Known fragile bit
+## Known fragile bits
 
-"Don't recommend" works by finding the three-dot menu and clicking an item whose text matches *Don't recommend channel*.
-YouTube changes its DOM often and the item is English-only and may not appear in every surface (e.g. search results).
-After 3 failures in a session it falls back to hide-only. Selectors are in `content.js` (`dontRecommend`, `findMenuItem`).
+YouTube changes its page structure often. Selectors live in `content.js` and `bridge.js`.
+"Don't recommend" matches the English menu text only.

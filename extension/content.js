@@ -1,7 +1,7 @@
 (() => {
   const CARD =
     "ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, " +
-    "ytd-grid-video-renderer, yt-lockup-view-model";
+    "ytd-grid-video-renderer, ytd-channel-renderer, yt-lockup-view-model";
 
   let settings = SB.mergeSettings();
   let index = { byId: {}, byHandle: {} };
@@ -73,7 +73,16 @@
         break;
       }
     }
-    return ref ? { ...ref, name } : null;
+    if (ref) return { ...ref, name };
+    // No link in the HTML: use what bridge.js copied from the card's data.
+    const src = card.matches("[data-sb-cid]") ? card : card.querySelector("[data-sb-cid]");
+    if (!src) return null;
+    const handle = SB.parseChannelHref(src.getAttribute("data-sb-chandle"));
+    return {
+      id: src.getAttribute("data-sb-cid"),
+      handle: handle && handle.handle,
+      name: src.getAttribute("data-sb-cname") || "",
+    };
   }
 
   // The channel of the page you're on (channel page or watch page), best effort.
@@ -81,7 +90,13 @@
     const p = location.pathname;
     let ref = null;
     let name = null;
-    if (p.startsWith("/@") || p.startsWith("/channel/")) {
+    if (p.startsWith("/shorts/")) {
+      const a = activeShortLink();
+      if (a) {
+        ref = SB.parseChannelHref(a.getAttribute("href"));
+        name = a.textContent.trim();
+      }
+    } else if (p.startsWith("/@") || p.startsWith("/channel/")) {
       ref = SB.parseChannelHref(p);
       const og = document.querySelector('meta[property="og:title"]');
       name = og ? og.content : null;
@@ -96,7 +111,7 @@
     }
     if (!ref) return null;
     let id = ref.id;
-    if (!id) {
+    if (!id && !p.startsWith("/shorts/")) {
       const canon = document.querySelector('link[rel="canonical"]');
       const m = canon && canon.href.match(/\/channel\/(UC[\w-]{22})/);
       if (m) id = m[1];
@@ -104,6 +119,17 @@
       if (!id && meta && /^UC[\w-]{22}$/.test(meta.content)) id = meta.content;
     }
     return { id, handle: ref.handle, name };
+  }
+
+  // Channel link of the Short currently on screen.
+  function activeShortLink() {
+    for (const reel of document.querySelectorAll("ytd-reel-video-renderer")) {
+      const r = reel.getBoundingClientRect();
+      if (r.height && r.top < innerHeight / 2 && r.bottom > innerHeight / 2) {
+        return reel.querySelector('a[href^="/@"], a[href^="/channel/"]');
+      }
+    }
+    return null;
   }
 
   function lookupFull(ref) {
@@ -159,8 +185,9 @@
       card.dataset.sbState = "hide";
       return;
     }
-    // dontRecommend
-    if (dnrDone[key] || queued.has(key) || consecutiveFails >= MAX_FAILS) {
+    // dontRecommend: only the home feed and watch page offer it; elsewhere just hide
+    const offersIt = location.pathname === "/" || location.pathname === "/watch";
+    if (!offersIt || dnrDone[key] || queued.has(key) || consecutiveFails >= MAX_FAILS) {
       card.dataset.sbState = "hide";
       return;
     }
@@ -198,6 +225,24 @@
     el.style.setProperty("--sb-color", l.color);
   }
 
+  // Shorts can't be hidden without breaking the player, so skip past them.
+  // The player can ignore a click while it's still loading, so retry a few times per video.
+  const skips = new Map(); // pathname -> { tries, at }
+  function skipShort() {
+    if (!location.pathname.startsWith("/shorts/")) return;
+    const prior = skips.get(location.pathname) || { tries: 0, at: 0 };
+    if (prior.tries >= 5 || Date.now() - prior.at < 1500) return;
+    const ch = pageChannel();
+    const found = ch && lookupFull(ch);
+    if (!found) return;
+    const action = effectiveAction(found.entry);
+    if (action !== "hide" && action !== "dontRecommend") return;
+    const next = document.querySelector('#navigation-button-down button, button[aria-label="Next video"]');
+    if (!next) return;
+    skips.set(location.pathname, { tries: prior.tries + 1, at: Date.now() });
+    next.click();
+  }
+
   function reportCount() {
     const n = document.querySelectorAll('[data-sb-state="hide"], [data-sb-state="pending"]').length;
     if (n === lastCount) return;
@@ -216,7 +261,13 @@
     document.querySelectorAll(CARD).forEach((card) => {
       if (card.parentElement && card.parentElement.closest(CARD)) return; // outermost only
       const ref = channelOf(card);
-      if (!ref) return;
+      if (!ref) {
+        if (card.dataset.sbKey) {
+          reset(card); // recycled into something with no channel
+          delete card.dataset.sbKey;
+        }
+        return;
+      }
       const key = ref.id || ref.handle;
       if (!(card.dataset.sbKey === key && card.dataset.sbVer === String(version))) {
         apply(card, ref, key);
@@ -225,6 +276,7 @@
     });
     detectWatch();
     updateBanner();
+    skipShort();
     reportCount();
   }
 
@@ -235,16 +287,19 @@
       'ytd-menu-service-item-renderer, yt-list-item-view-model, tp-yt-paper-item, [role="menuitem"]'
     );
     for (const el of items) {
-      if (/don.t recommend channel/i.test(el.textContent || "")) return el;
+      if (!el.getClientRects().length) continue; // left over from a closed menu
+      if (/don.t recommend (this )?channel/i.test(el.textContent || "")) return el;
     }
     return null;
   }
 
   async function dontRecommend(card) {
-    const btn = card.querySelector(
-      'ytd-menu-renderer button, button[aria-label="More actions"], ' +
-        'button[aria-label="Action menu"], button-view-model button[aria-label]'
-    );
+    // In priority order: never fall back to "any button", it could be Watch later or Like.
+    const btn = [
+      'button[aria-label="Action menu"]',
+      'button[aria-label="More actions"]',
+      "ytd-menu-renderer yt-icon-button button",
+    ].reduce((hit, sel) => hit || card.querySelector(sel), null);
     if (!btn) return false;
     btn.click();
     const item = await waitFor(findMenuItem, 2500);
@@ -271,7 +326,7 @@
         dnrDone[key] = Date.now();
         await chrome.storage.local.set({ dnrDone });
       } else {
-        consecutiveFails++;
+        if (location.pathname === "/") consecutiveFails++;
         queued.delete(key);
         console.warn("[SlopBlock] couldn't find 'Don't recommend channel' for", key);
       }
@@ -287,9 +342,10 @@
 
   const TITLE_SEL = "#video-title, h3 a[title], yt-lockup-metadata-view-model a[href^='/watch']";
   const detKey = (ref) => ref.handle || ref.id;
-  const idle =
-    window.requestIdleCallback ||
-    ((fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 200));
+  // Call it on window: Firefox throws if requestIdleCallback is detached from it.
+  const idle = window.requestIdleCallback
+    ? (fn, opts) => window.requestIdleCallback(fn, opts)
+    : (fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 200);
 
   function sampleForDetector(card, ref) {
     if (settings.detector === "off") return;
@@ -440,6 +496,9 @@
   });
   observer.observe(document.body, { childList: true, subtree: true });
   window.addEventListener("yt-navigate-finish", scan);
+  document.addEventListener("slopblock-bridge", scan);
+  // Scrolling between Shorts doesn't always change the DOM.
+  setInterval(() => location.pathname.startsWith("/shorts/") && scan(), 700);
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;

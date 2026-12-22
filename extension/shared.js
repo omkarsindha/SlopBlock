@@ -1,6 +1,5 @@
 // Shared by background (importScripts), content script, popup and options page.
 const SB = {
-  // Replace with the real community list repo once it exists.
   DEFAULT_LIST_URL: "https://raw.githubusercontent.com/omkarsindha/SlopBlock/main/list/list.json",
 
   CATEGORIES: {
@@ -39,11 +38,22 @@ const SB = {
     return null;
   },
 
+  // The list is downloaded data: accept only well-formed entries.
+  isEntry(c) {
+    return !!(
+      c &&
+      typeof c === "object" &&
+      (c.id || c.handle) &&
+      (c.category === "none" || Object.prototype.hasOwnProperty.call(SB.CATEGORIES, c.category))
+    );
+  },
+
   // Index entries by channel id (stable) and handle (what the feed usually exposes).
   buildIndex(channels) {
-    const byId = {};
-    const byHandle = {};
+    const byId = Object.create(null);
+    const byHandle = Object.create(null);
     for (const c of channels || []) {
+      if (!SB.isEntry(c)) continue;
       if (c.id) byId[c.id] = c;
       if (c.handle) byHandle[SB.normHandle(c.handle)] = c;
     }
@@ -51,7 +61,8 @@ const SB = {
   },
 
   mergeSettings(saved) {
-    const s = saved || {};
+    const s = { ...(saved || {}) };
+    if (String(s.listUrl || "").includes("YOUR_ORG")) delete s.listUrl;
     return {
       ...SB.DEFAULT_SETTINGS,
       ...s,

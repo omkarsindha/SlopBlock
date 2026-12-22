@@ -1,4 +1,5 @@
-importScripts("shared.js");
+// Chrome runs this as a service worker (needs importScripts); Firefox loads shared.js via manifest "scripts".
+if (typeof importScripts === "function") importScripts("shared.js");
 
 async function refreshList() {
   const { settings } = await chrome.storage.local.get("settings");
