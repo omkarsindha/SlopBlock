@@ -26,23 +26,31 @@ const menuScript = `
   addEventListener("click", (e) => {
     const b = e.target.closest("[data-menu]");
     if (!b) return;
-    document.querySelector("#popup")?.remove();
-    const pop = document.createElement("div");
-    pop.id = "popup";
+    document.querySelector("ytd-popup-container")?.remove();
+    const pop = document.createElement("ytd-popup-container");
+    const dropdown = document.createElement("tp-yt-iron-dropdown");
+    dropdown.style.cssText = "display:block;position:fixed;top:20px;right:20px";
+    const list = document.createElement("ytd-menu-popup-renderer");
+    list.style.display = "block";
     const item = document.createElement("yt-list-item-view-model");
     item.textContent = "Don\\u2019t recommend channel";
     item.onclick = () => {
       document.body.dataset.dnr = [document.body.dataset.dnr, b.dataset.menu].filter(Boolean).join(",");
       pop.remove();
     };
-    pop.append(item);
+    list.append(item);
+    dropdown.append(list);
+    pop.append(dropdown);
     document.body.append(pop);
   });
+  addEventListener("keydown", (e) => e.key === "Escape" && document.querySelector("ytd-popup-container")?.remove());
 </script>`;
 
 const HANDLES = ["slopfactory", "helperchan", "realperson", "maybeslop", "disputed", "unknownchan"];
+// a comment's menu: same kind of button, but not about a video
+const comment = '<ytd-comment-view-model><button aria-label="Action menu" data-menu="comment" id="comment-menu">menu</button></ytd-comment-view-model>';
 const home = page(HANDLES.map((h) => card("ytd-rich-item-renderer", h)).join("") + card("ytd-rich-item-renderer", "slopfactory", 2) + menuScript);
-const results = page(HANDLES.map((h) => card("ytd-video-renderer", h)).join("") + menuScript);
+const results = page(HANDLES.map((h) => card("ytd-video-renderer", h)).join("") + comment + menuScript);
 
 // Watch sidebar: no channel link in the HTML; the channel only exists in the card's data object.
 const watch = page(`
@@ -68,10 +76,13 @@ const shorts = page(`
 <button aria-label="Next video" style="position:fixed;bottom:0;right:0">next</button>
 <script>
   document.querySelector("button").onclick = () => {
+    document.body.dataset.clicks = Number(document.body.dataset.clicks || 0) + 1;
     history.pushState({}, "", "/shorts/second");
-    const a = document.querySelector("#who");
-    a.href = "/@unknownchan/shorts";
-    a.textContent = "unknownchan";
+    setTimeout(() => {
+      const a = document.querySelector("#who");
+      a.href = "/@unknownchan/shorts";
+      a.textContent = "unknownchan";
+    }, 900);
   };
 </script>`);
 

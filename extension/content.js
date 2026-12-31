@@ -227,11 +227,14 @@
 
   // Shorts can't be hidden without breaking the player, so skip past them.
   // The player can ignore a click while it's still loading, so retry a few times per video.
-  const skips = new Map(); // pathname -> { tries, at }
+  const skips = new Map(); // pathname -> tries
+  // Shared across videos: the address changes before the old reel has scrolled away, and acting on
+  // that stale reel would skip a channel that isn't listed.
+  let lastSkipAt = 0;
   function skipShort() {
     if (!location.pathname.startsWith("/shorts/")) return;
-    const prior = skips.get(location.pathname) || { tries: 0, at: 0 };
-    if (prior.tries >= 5 || Date.now() - prior.at < 1500) return;
+    const tries = skips.get(location.pathname) || 0;
+    if (tries >= 12 || Date.now() - lastSkipAt < 1500) return;
     const ch = pageChannel();
     const found = ch && lookupFull(ch);
     if (!found) return;
@@ -239,7 +242,9 @@
     if (action !== "hide" && action !== "dontRecommend") return;
     const next = document.querySelector('#navigation-button-down button, button[aria-label="Next video"]');
     if (!next) return;
-    skips.set(location.pathname, { tries: prior.tries + 1, at: Date.now() });
+    skips.set(location.pathname, tries + 1);
+    lastSkipAt = Date.now();
+    document.documentElement.dataset.sbSkips = String(Number(document.documentElement.dataset.sbSkips || 0) + 1);
     next.click();
   }
 
@@ -301,7 +306,9 @@
       "ytd-menu-renderer yt-icon-button button",
     ].reduce((hit, sel) => hit || card.querySelector(sel), null);
     if (!btn) return false;
+    autoClicking = true;
     btn.click();
+    autoClicking = false;
     const item = await waitFor(findMenuItem, 2500);
     if (!item) {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -487,12 +494,132 @@
     finish(st);
   }
 
+  // ---- "SlopBlock" section inside YouTube's three-dot menu ------------------
+
+  const MENU_BUTTON =
+    'button[aria-label="Action menu"], button[aria-label="More actions"], ytd-menu-renderer yt-icon-button button';
+  const MARKS = [
+    ["human", "100% AI-free"],
+    ["assist", "AI-assisted"],
+    ["slop", "AI slop"],
+    ["none", "Always allow"],
+  ];
+  let autoClicking = false; // true while dontRecommend() opens a menu itself
+  let menuRequest = 0;
+
+  // Which channel is this three-dot button about? null for comment menus and the like.
+  function channelForButton(btn) {
+    let card = btn.closest(CARD);
+    if (card) {
+      while (card.parentElement && card.parentElement.closest(CARD)) card = card.parentElement.closest(CARD);
+      const onChannelPage = /^\/(@|channel\/)/.test(location.pathname);
+      return channelOf(card) || (onChannelPage ? pageChannel() : null);
+    }
+    // the video's own menu under the player, or the Shorts player
+    return btn.closest("ytd-watch-metadata, ytd-reel-video-renderer") ? pageChannel() : null;
+  }
+
+  function removeMenuSection() {
+    menuRequest++;
+    const old = document.getElementById("sb-menu");
+    if (old) old.remove();
+  }
+
+  const openMenu = () => {
+    for (const dd of document.querySelectorAll("ytd-popup-container tp-yt-iron-dropdown")) {
+      const host = dd.getClientRects().length && dd.querySelector("ytd-menu-popup-renderer, yt-sheet-view-model");
+      if (host) return { dd, host };
+    }
+    return null;
+  };
+
+  function element(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text) el.textContent = text;
+    return el;
+  }
+
+  async function mark(ref, category, label) {
+    const { overrides: saved = [] } = await chrome.storage.local.get("overrides");
+    await chrome.storage.local.set({ overrides: SB.withOverride(saved, ref, category) });
+    const who = ref.name || "@" + ref.handle;
+    toast(category ? `${who} marked: ${label}` : `Removed your mark for ${who}`);
+  }
+
+  function toast(message) {
+    let el = document.getElementById("sb-toast");
+    if (el) el.remove();
+    el = element("div", "sb-toast", message);
+    el.id = "sb-toast";
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+  }
+
+  async function showMenuSection(ref) {
+    const request = ++menuRequest;
+    await sleep(120); // let YouTube render its own items first
+    const menu = await waitFor(openMenu, 2000);
+    if (!menu || request !== menuRequest) return;
+
+    const mine =
+      (ref.id && overrides.byId[ref.id]) || (ref.handle && overrides.byHandle[ref.handle]) || null;
+    const box = element("div");
+    box.id = "sb-menu";
+    box.appendChild(element("div", "sb-menu-title", "SlopBlock · mark this channel"));
+    const item = (category, label) => {
+      const b = element("button", "sb-menu-item");
+      b.type = "button";
+      b.dataset.sbMark = category || "clear";
+      b.appendChild(element("span", "sb-dot sb-dot-" + (category || "clear")));
+      b.appendChild(element("span", "sb-menu-label", label));
+      if (mine && mine.category === category) b.appendChild(element("span", "sb-check", "✓"));
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true }));
+        removeMenuSection();
+        mark(ref, category, label);
+      });
+      box.appendChild(b);
+    };
+    for (const [category, label] of MARKS) item(category, label);
+    if (mine) item(null, "Remove my mark");
+    menu.host.appendChild(box);
+
+    // YouTube sized the popup for its own items: let it grow, and keep it on screen.
+    menu.host.style.maxHeight = "none";
+    menu.host.style.maxWidth = "none";
+    const r = menu.dd.getBoundingClientRect();
+    const over = menu.host.getBoundingClientRect();
+    if (over.bottom > innerHeight - 8) menu.dd.style.top = Math.max(8, r.top - (over.bottom - innerHeight + 8)) + "px";
+    if (over.right > innerWidth - 8) menu.dd.style.left = Math.max(8, r.left - (over.right - innerWidth + 8)) + "px";
+  }
+
+  // Capture phase: YouTube stops propagation on many of its buttons.
+  document.addEventListener(
+    "click",
+    (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target || target.closest("#sb-menu")) return;
+      removeMenuSection(); // popups are reused, so never leave our section behind
+      const btn = target.closest(MENU_BUTTON);
+      if (!btn || autoClicking || !settings.enabled) return;
+      const ref = channelForButton(btn);
+      if (ref) showMenuSection(ref);
+    },
+    true
+  );
+
   // ---- wiring ---------------------------------------------------------------
 
   let timer = null;
+  // Throttle, don't debounce: a page that never stops changing must not postpone the scan forever.
   const observer = new MutationObserver(() => {
-    clearTimeout(timer);
-    timer = setTimeout(scan, 300);
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      scan();
+    }, 300);
   });
   observer.observe(document.body, { childList: true, subtree: true });
   window.addEventListener("yt-navigate-finish", scan);

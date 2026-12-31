@@ -2,25 +2,9 @@ const $ = (id) => document.getElementById(id);
 let channel = null;
 let tabId = null;
 
-const sameChannel = (o) =>
-  (channel.id && o.id === channel.id) || (channel.handle && o.handle === channel.handle);
-
-async function getOverrides() {
-  const { overrides } = await chrome.storage.local.get("overrides");
-  return overrides || [];
-}
-
 async function setCategory(cat) {
-  const next = (await getOverrides()).filter((o) => !sameChannel(o));
-  if (cat) {
-    next.push({
-      id: channel.id || undefined,
-      handle: channel.handle || undefined,
-      name: channel.name || undefined,
-      category: cat,
-    });
-  }
-  await chrome.storage.local.set({ overrides: next });
+  const { overrides } = await chrome.storage.local.get("overrides");
+  await chrome.storage.local.set({ overrides: SB.withOverride(overrides, channel, cat) });
   await refresh();
 }
 

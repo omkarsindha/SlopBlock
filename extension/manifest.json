@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SlopBlock",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Tag, hide, or 'Don't recommend' YouTube channels based on a community list: AI-free, AI-assisted, or AI slop. Not affiliated with YouTube.",
   "permissions": [
     "storage",

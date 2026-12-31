@@ -60,6 +60,22 @@ const SB = {
     return { byId, byHandle };
   },
 
+  // New overrides array with this channel's entry replaced (category null = remove it).
+  withOverride(overrides, channel, category) {
+    const next = (overrides || []).filter(
+      (o) => !((channel.id && o.id === channel.id) || (channel.handle && o.handle === channel.handle))
+    );
+    if (category) {
+      next.push({
+        id: channel.id || undefined,
+        handle: channel.handle || undefined,
+        name: channel.name || undefined,
+        category,
+      });
+    }
+    return next;
+  },
+
   mergeSettings(saved) {
     const s = { ...(saved || {}) };
     if (String(s.listUrl || "").includes("YOUR_ORG")) delete s.listUrl;

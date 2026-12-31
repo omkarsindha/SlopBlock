@@ -23,6 +23,7 @@ Features
 - Tags on thumbnails, and a banner on channel and watch pages
 - Hide videos from listed channels in the home feed, search results and the sidebar, and skip past their Shorts
 - One-click "Don't recommend channel" for channels in the category you pick
+- Mark any channel from YouTube's own three-dot menu: AI-free, AI-assisted, AI slop or Always allow
 - Popup to classify the channel you're looking at with one click; your own choices always win over the list, including "Never touch"
 - Optional low-CPU detector that only suggests suspect channels for you to review. It never hides anything on its own
 - Export and import your own overrides

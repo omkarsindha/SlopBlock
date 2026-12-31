@@ -67,6 +67,54 @@ const tests = {
     await page.close();
   },
 
+  async "three-dot menu: marking a channel applies at once and persists"(browser) {
+    const page = await openMock(browser, "/results?search_query=m");
+    const openMenu = async (cardId) => {
+      await page.click(`[id="${cardId}"] button[aria-label="More actions"]`);
+      await until(() => page.$("#sb-menu"), "the SlopBlock menu section");
+    };
+    await expectState(page, "slopfactory-1", "hide"); // the extension is up
+    await openMenu("unknownchan-1");
+    assert.strictEqual(await page.$$eval("#sb-menu button", (b) => b.length), 4);
+    await page.click('#sb-menu [data-sb-mark="slop"]');
+    await expectState(page, "unknownchan-1", "hide");
+
+    // re-mark a listed channel; the current mark is ticked and can be removed
+    await openMenu("helperchan-1");
+    await page.click('#sb-menu [data-sb-mark="none"]');
+    await expectState(page, "helperchan-1", "");
+    await openMenu("helperchan-1");
+    assert.strictEqual(await page.$eval("#sb-menu .sb-check", (e) => e.parentElement.dataset.sbMark), "none");
+    await page.click('#sb-menu [data-sb-mark="clear"]');
+    await expectState(page, "helperchan-1", "tag:AI-assisted");
+
+    // menus that aren't about a video get nothing
+    await page.click("#comment-menu");
+    await sleep(800);
+    assert.strictEqual(await page.$("#sb-menu"), null);
+    assert.deepStrictEqual(page.pageErrors, []);
+    await page.close();
+
+    const again = await openMock(browser, "/results?search_query=m2");
+    await expectState(again, "unknownchan-1", "hide");
+    await again.close();
+  },
+
+  async "cards are still processed while the page never stops changing"(browser) {
+    const page = await openMock(browser, "/results?search_query=busy");
+    await expectState(page, "slopfactory-1", "hide");
+    await page.evaluate(() => {
+      setInterval(() => document.body.append(document.createElement("i")), 100);
+      const late = document.getElementById("slopfactory-1").cloneNode(true);
+      late.id = "late";
+      delete late.dataset.sbKey;
+      delete late.dataset.sbState;
+      document.body.append(late);
+    });
+    await expectState(page, "late", "hide", 5000);
+    await page.close();
+  },
+
   async "watch sidebar: cards without channel links are matched through the page bridge"(browser) {
     const page = await openMock(browser, "/watch?v=abc");
     await expectState(page, "bridged", "hide");
@@ -91,6 +139,8 @@ const tests = {
     await until(() => page.evaluate(() => location.pathname === "/shorts/second"), "the Short to be skipped");
     await sleep(2500);
     assert.strictEqual(await page.evaluate(() => location.pathname), "/shorts/second");
+    // one click only: the old reel still being on screen must not skip the next channel too
+    assert.strictEqual(await page.evaluate(() => document.body.dataset.clicks), "1");
     await page.close();
   },
 
